@@ -1,0 +1,12 @@
+{
+  "name": "jinnah-public-school-website",
+  "version": "1.0.0",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test",
+    "check": "node scripts/check-syntax.js"
+  }
+}
