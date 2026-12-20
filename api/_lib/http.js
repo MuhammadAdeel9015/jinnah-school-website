@@ -20,6 +20,40 @@ function sendJson(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
+function sanitizeDiagnosticName(value, fallback) {
+  return typeof value === 'string' &&
+    /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(value)
+    ? value
+    : fallback;
+}
+
+function sanitizeDiagnosticCode(value, fallback) {
+  return typeof value === 'string' &&
+    /^[A-Za-z0-9_-]{1,64}$/.test(value)
+    ? value
+    : fallback;
+}
+
+function getSafeOperation(req) {
+  let pathname = '';
+  try {
+    pathname = new URL(req.url || '/', 'http://localhost').pathname;
+  } catch {
+    return 'api.request';
+  }
+
+  if (/^\/api\/reviews\/?$/.test(pathname)) {
+    return String(req.method || '').toUpperCase() === 'GET'
+      ? 'reviews.listPublished'
+      : 'reviews.request';
+  }
+  if (/^\/api\/inquiries\/?$/.test(pathname)) return 'inquiries.request';
+  if (/^\/api\/admin\/inquiries\/?$/.test(pathname)) return 'admin.inquiries.request';
+  if (/^\/api\/admin\/reviews\/?$/.test(pathname)) return 'admin.reviews.request';
+  if (/^\/api\/admin\/session\/?$/.test(pathname)) return 'admin.session.request';
+  return 'api.request';
+}
+
 function sendData(res, status, data, requestId) {
   sendJson(res, status, { data, requestId });
 }
@@ -112,7 +146,15 @@ function withErrorHandling(handler) {
           : 'An unexpected error occurred.';
 
       if (status >= 500) {
-        console.error(JSON.stringify({ event: 'api_error', requestId, code }));
+        const errorName = sanitizeDiagnosticName(error && error.name, 'Error');
+        const rawCode = isApiError ? error.code : error && error.code;
+        const errorCode = sanitizeDiagnosticCode(rawCode, 'UNEXPECTED_ERROR');
+        console.error(JSON.stringify({
+          name: errorName,
+          code: errorCode,
+          operation: getSafeOperation(req),
+          requestId
+        }));
       }
 
       const responseError = { code, message, requestId };

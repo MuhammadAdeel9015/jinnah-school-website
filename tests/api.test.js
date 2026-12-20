@@ -502,14 +502,17 @@ test('rejects over-limit pagination before querying reviews', async () => {
 
 test('returns safe error responses without leaking unexpected exception messages', async () => {
   const handler = withErrorHandling(async () => {
-    throw new Error('secret-password-value');
+    const error = new Error('secret-password-value');
+    error.name = 'FirebaseError';
+    error.code = 'permission-denied';
+    throw error;
   });
   const logged = [];
   const originalError = console.error;
   console.error = (message) => logged.push(message);
   let result;
   try {
-    result = await call(handler, request('GET', '/api/test'));
+    result = await call(handler, request('GET', '/api/reviews'));
   } finally {
     console.error = originalError;
   }
@@ -518,6 +521,13 @@ test('returns safe error responses without leaking unexpected exception messages
   assert.equal(result.body.error.code, 'INTERNAL_ERROR');
   assert.equal(JSON.stringify(result.body).includes('secret-password-value'), false);
   assert.equal(logged.join('').includes('secret-password-value'), false);
+  assert.equal(logged.length, 1);
+  const diagnostic = JSON.parse(logged[0]);
+  assert.deepEqual(Object.keys(diagnostic).sort(), ['code', 'name', 'operation', 'requestId'].sort());
+  assert.equal(diagnostic.name, 'FirebaseError');
+  assert.equal(diagnostic.code, 'permission-denied');
+  assert.equal(diagnostic.operation, 'reviews.listPublished');
+  assert.equal(diagnostic.requestId, result.body.error.requestId);
 });
 
 test('environment validation accepts matching Firebase service-account data only', () => {
