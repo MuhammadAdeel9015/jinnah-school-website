@@ -502,9 +502,11 @@ test('rejects over-limit pagination before querying reviews', async () => {
 
 test('returns safe error responses without leaking unexpected exception messages', async () => {
   const handler = withErrorHandling(async () => {
-    const error = new Error('secret-password-value');
-    error.name = 'FirebaseError';
-    error.code = 'permission-denied';
+    const error = new Error('message-canary');
+    error.name = 'private-key-canary';
+    error.code = 'credential-canary';
+    error.private_key = 'private-key-value-canary';
+    error.documentData = 'review-document-canary';
     throw error;
   });
   const logged = [];
@@ -519,15 +521,50 @@ test('returns safe error responses without leaking unexpected exception messages
 
   assert.equal(result.status, 500);
   assert.equal(result.body.error.code, 'INTERNAL_ERROR');
-  assert.equal(JSON.stringify(result.body).includes('secret-password-value'), false);
-  assert.equal(logged.join('').includes('secret-password-value'), false);
+  assert.equal(JSON.stringify(result.body).includes('message-canary'), false);
+  for (const sensitiveValue of [
+    'message-canary',
+    'private-key-canary',
+    'credential-canary',
+    'private-key-value-canary',
+    'review-document-canary'
+  ]) {
+    assert.equal(logged.join('').includes(sensitiveValue), false);
+  }
   assert.equal(logged.length, 1);
   const diagnostic = JSON.parse(logged[0]);
   assert.deepEqual(Object.keys(diagnostic).sort(), ['code', 'name', 'operation', 'requestId'].sort());
-  assert.equal(diagnostic.name, 'FirebaseError');
-  assert.equal(diagnostic.code, 'permission-denied');
+  assert.equal(diagnostic.name, 'Error');
+  assert.equal(diagnostic.code, 'UNKNOWN');
   assert.equal(diagnostic.operation, 'reviews.listPublished');
   assert.equal(diagnostic.requestId, result.body.error.requestId);
+});
+
+test('API error diagnostics allow known codes and replace unknown codes safely', async () => {
+  for (const testCase of [
+    { code: 'INVALID_REPOSITORY_RESPONSE', loggedCode: 'INVALID_REPOSITORY_RESPONSE' },
+    { code: 'PRIVATE_KEY_CANARY', loggedCode: 'INTERNAL_ERROR' }
+  ]) {
+    const handler = withErrorHandling(async () => {
+      throw new ApiError(500, testCase.code, 'message-canary');
+    });
+    const logged = [];
+    const originalError = console.error;
+    console.error = (message) => logged.push(message);
+    let result;
+    try {
+      result = await call(handler, request('GET', '/api/reviews'));
+    } finally {
+      console.error = originalError;
+    }
+
+    assert.equal(result.status, 500);
+    assert.equal(result.body.error.code, testCase.code);
+    assert.equal(logged.length, 1);
+    assert.equal(JSON.parse(logged[0]).code, testCase.loggedCode);
+    assert.equal(logged.join('').includes('PRIVATE_KEY_CANARY'), false);
+    assert.equal(logged.join('').includes('message-canary'), false);
+  }
 });
 
 test('environment validation accepts matching Firebase service-account data only', () => {
@@ -640,6 +677,92 @@ test('Firebase repositories write inquiries and publish reviews directly', async
   assert.equal(decodeCursor(listed.pagination.nextCursor).id, 'review-2');
 });
 
+test('Firestore review query diagnostics whitelist codes and preserve the original error', async () => {
+  const cases = [
+    { failingQuery: 'page', operation: 'reviews.pageQuery', code: 7, safeCode: 'PERMISSION_DENIED' },
+    {
+      failingQuery: 'total',
+      operation: 'reviews.totalAggregate',
+      code: 'firestore/failed-precondition',
+      safeCode: 'FAILED_PRECONDITION'
+    },
+    {
+      failingQuery: 'rating',
+      operation: 'reviews.ratingAggregate',
+      code: 'credential-canary',
+      safeCode: 'UNKNOWN'
+    }
+  ];
+
+  for (const testCase of cases) {
+    const originalError = new Error('message-canary');
+    originalError.code = testCase.code;
+    originalError.private_key = 'private-key-canary';
+    originalError.documentData = 'review-document-canary';
+    const logged = [];
+    const originalConsoleError = console.error;
+    console.error = (message) => logged.push(message);
+
+    function makeQuery(filters = []) {
+      return {
+        where: (field, operator, value) =>
+          makeQuery([...filters, { field, value }]),
+        orderBy: () => makeQuery(filters),
+        startAfter: () => makeQuery(filters),
+        limit: () => makeQuery(filters),
+        get: async () => {
+          if (testCase.failingQuery === 'page') throw originalError;
+          return { docs: [] };
+        },
+        aggregate: (fields) => ({
+          get: async () => {
+            const isTotal = Object.hasOwn(fields, 'totalRating');
+            const isFailingTotal = testCase.failingQuery === 'total' && isTotal;
+            const isFailingRating = testCase.failingQuery === 'rating' &&
+              !isTotal && filters.some((filter) => filter.field === 'rating' && filter.value === 4);
+            if (isFailingTotal || isFailingRating) throw originalError;
+            return {
+              data: () => isTotal
+                ? { count: 0, totalRating: 0 }
+                : { count: 0 }
+            };
+          }
+        })
+      };
+    }
+
+    const firestore = {
+      collection: (name) => name === 'reviews'
+        ? { where: (field, operator, value) => makeQuery([{ field, value }]) }
+        : { doc: () => ({}) }
+    };
+    const repository = createFirebaseRepositories({ app: {}, firestore });
+
+    try {
+      await assert.rejects(
+        repository.reviews.listPublished({ limit: 20, cursor: null }),
+        (error) => error === originalError
+      );
+    } finally {
+      console.error = originalConsoleError;
+    }
+
+    assert.equal(logged.length, 1);
+    const diagnostic = JSON.parse(logged[0]);
+    assert.deepEqual(Object.keys(diagnostic).sort(), ['code', 'operation']);
+    assert.equal(diagnostic.code, testCase.safeCode);
+    assert.equal(diagnostic.operation, testCase.operation);
+    for (const sensitiveValue of [
+      'message-canary',
+      'credential-canary',
+      'private-key-canary',
+      'review-document-canary'
+    ]) {
+      assert.equal(logged.join('').includes(sensitiveValue), false);
+    }
+  }
+});
+
 test('Firestore submission rate limit allows five requests per identity and action', async () => {
   const records = new Map();
   const firestore = {
@@ -676,6 +799,45 @@ test('Firestore submission rate limit allows five requests per identity and acti
     (error) => error.status === 429 && error.code === 'RATE_LIMIT_EXCEEDED'
   );
   assert.equal([...records.keys()].some((key) => key.includes('192.0.2.42')), false);
+});
+
+test('Firestore rate-limit read logs a safe operation and rethrows the original error', async () => {
+  const originalError = new Error('message-canary');
+  originalError.code = 7;
+  originalError.private_key = 'private-key-canary';
+  originalError.documentData = 'review-document-canary';
+  const firestore = {
+    collection: () => ({ doc: () => ({ id: 'rate-limit-id' }) }),
+    runTransaction: async (operation) => operation({
+      get: async () => { throw originalError; }
+    })
+  };
+  const limiter = createFirestoreRateLimiter(firestore);
+  const logged = [];
+  const originalConsoleError = console.error;
+  console.error = (message) => logged.push(message);
+
+  try {
+    await assert.rejects(
+      limiter.assertAllowed({ headers: { 'x-real-ip': '192.0.2.42' } }, 'reviews:create'),
+      (error) => error === originalError
+    );
+  } finally {
+    console.error = originalConsoleError;
+  }
+
+  assert.equal(logged.length, 1);
+  const diagnostic = JSON.parse(logged[0]);
+  assert.deepEqual(Object.keys(diagnostic).sort(), ['code', 'operation']);
+  assert.equal(diagnostic.code, 'PERMISSION_DENIED');
+  assert.equal(diagnostic.operation, 'rateLimit.transactionGet');
+  for (const sensitiveValue of [
+    'message-canary',
+    'private-key-canary',
+    'review-document-canary'
+  ]) {
+    assert.equal(logged.join('').includes(sensitiveValue), false);
+  }
 });
 
 test('admin origin checks fail closed when missing or mismatched', () => {

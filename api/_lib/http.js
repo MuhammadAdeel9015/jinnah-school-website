@@ -2,6 +2,11 @@
 
 const { randomUUID } = require('node:crypto');
 const { ApiError } = require('./errors');
+const {
+  getSafeApiErrorCode,
+  getSafeErrorName,
+  getSafeFirebaseErrorCode
+} = require('./diagnostics');
 
 const JSON_BODY_LIMIT = 16 * 1024;
 
@@ -18,20 +23,6 @@ function sendJson(res, status, body) {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.end(JSON.stringify(body));
-}
-
-function sanitizeDiagnosticName(value, fallback) {
-  return typeof value === 'string' &&
-    /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(value)
-    ? value
-    : fallback;
-}
-
-function sanitizeDiagnosticCode(value, fallback) {
-  return typeof value === 'string' &&
-    /^[A-Za-z0-9_-]{1,64}$/.test(value)
-    ? value
-    : fallback;
 }
 
 function getSafeOperation(req) {
@@ -146,9 +137,10 @@ function withErrorHandling(handler) {
           : 'An unexpected error occurred.';
 
       if (status >= 500) {
-        const errorName = sanitizeDiagnosticName(error && error.name, 'Error');
-        const rawCode = isApiError ? error.code : error && error.code;
-        const errorCode = sanitizeDiagnosticCode(rawCode, 'UNEXPECTED_ERROR');
+        const errorName = getSafeErrorName(error);
+        const errorCode = isApiError
+          ? getSafeApiErrorCode(error.code)
+          : getSafeFirebaseErrorCode(error);
         console.error(JSON.stringify({
           name: errorName,
           code: errorCode,

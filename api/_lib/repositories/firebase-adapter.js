@@ -8,9 +8,28 @@ const {
   FieldValue,
   getFirestore
 } = require('firebase-admin/firestore');
+const { getSafeFirebaseErrorCode } = require('../diagnostics');
 
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 const RATE_LIMIT_MAX_REQUESTS = 5;
+
+function runFirestoreQuery(operation, execute) {
+  function reportAndRethrow(error) {
+    console.error(JSON.stringify({
+      code: getSafeFirebaseErrorCode(error),
+      operation
+    }));
+    throw error;
+  }
+
+  let result;
+  try {
+    result = execute();
+  } catch (error) {
+    return reportAndRethrow(error);
+  }
+  return result.catch(reportAndRethrow);
+}
 
 function decodeCursor(cursor) {
   if (!cursor) return null;
@@ -53,7 +72,9 @@ function createFirestoreRateLimiter(firestore) {
 
       await firestore.runTransaction(async (transaction) => {
         limited = false;
-        const snapshot = await transaction.get(reference);
+        const snapshot = await runFirestoreQuery('rateLimit.transactionGet', () =>
+          transaction.get(reference)
+        );
         const record = snapshot.exists ? snapshot.data() : null;
         const currentReset = record && record.resetAt &&
           typeof record.resetAt.toMillis === 'function'
@@ -120,15 +141,21 @@ function createFirebaseRepositories({ app, firestore = getFirestore(app) }) {
         }
 
         const [page, aggregate, ...ratingAggregates] = await Promise.all([
-          query.limit(limit + 1).get(),
-          publishedReviews.aggregate({
-            count: AggregateField.count(),
-            totalRating: AggregateField.sum('rating')
-          }).get(),
+          runFirestoreQuery('reviews.pageQuery', () =>
+            query.limit(limit + 1).get()
+          ),
+          runFirestoreQuery('reviews.totalAggregate', () =>
+            publishedReviews.aggregate({
+              count: AggregateField.count(),
+              totalRating: AggregateField.sum('rating')
+            }).get()
+          ),
           ...[1, 2, 3, 4, 5].map((rating) =>
-            publishedReviews.where('rating', '==', rating)
-              .aggregate({ count: AggregateField.count() })
-              .get()
+            runFirestoreQuery('reviews.ratingAggregate', () =>
+              publishedReviews.where('rating', '==', rating)
+                .aggregate({ count: AggregateField.count() })
+                .get()
+            )
           )
         ]);
 
