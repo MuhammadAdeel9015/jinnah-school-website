@@ -16,12 +16,12 @@
     <div class="reveal"><small class="eyebrow">ADMISSION INFORMATION</small><div class="content-heading"><h2>How to Begin</h2></div><div class="timeline">
       <div class="timeline-item"><div class="timeline-number">1</div><div><h3>Make an enquiry</h3><p>Use the admission enquiry form or call the school.</p></div></div>
     </div></div>
-    <aside class="card reveal" aria-label="Admission enquiry form"><h3>Admission Enquiry</h3><p style="margin-bottom:16px">This form is a frontend demonstration and is not connected to a receiving service.</p><form data-demo-form><div class="form-grid">
-      <div class="form-field"><label for="student-name">Student name</label><input id="student-name" name="studentName" autocomplete="name" required></div>
-      <div class="form-field"><label for="guardian-name">Guardian name</label><input id="guardian-name" name="guardianName" required></div>
-      <div class="form-field"><label for="phone">Phone number</label><input id="phone" name="phone" type="tel" autocomplete="tel" required></div>
-      <div class="form-field"><label for="class-level">Class or level</label><input id="class-level" name="classLevel" placeholder="Enter class or level" required></div>
-      <div class="form-field full"><label for="message">Your enquiry</label><textarea id="message" name="message" required></textarea></div>
+    <aside class="card reveal" aria-label="Admission enquiry form"><h3>Admission Enquiry</h3><p style="margin-bottom:16px">Send your admission enquiry securely to the school.</p><form data-api-form="admission"><div class="form-grid">
+      <div class="form-field"><label for="student-name">Student name</label><input id="student-name" name="studentName" autocomplete="name" minlength="2" maxlength="100" required></div>
+      <div class="form-field"><label for="guardian-name">Guardian name</label><input id="guardian-name" name="guardianName" minlength="2" maxlength="100" required></div>
+      <div class="form-field"><label for="phone">Phone number</label><input id="phone" name="phone" type="tel" autocomplete="tel" minlength="5" maxlength="40" required></div>
+      <div class="form-field"><label for="class-level">Class or level</label><input id="class-level" name="classLevel" placeholder="Enter class or level" maxlength="80" required></div>
+      <div class="form-field full"><label for="message">Your enquiry</label><textarea id="message" name="message" maxlength="4000" required></textarea></div>
     </div><div class="form-actions"><button class="btn btn-maroon" type="submit">Submit Enquiry</button></div><p class="form-status" role="status" aria-live="polite"></p></form></aside>
   </div></section>
 </main>

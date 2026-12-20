@@ -1,6 +1,48 @@
 const menuToggle = document.querySelector('.menu-toggle');
 const navigation = document.querySelector('.main-nav');
 
+async function submitApiForm(form, path, payload, successMessage) {
+  const status = form.querySelector('.form-status');
+  const submitButton = form.querySelector('[type="submit"]');
+  if (!status || !submitButton) return false;
+
+  status.textContent = 'Submitting…';
+  status.classList.remove('is-error', 'is-warning');
+  submitButton.disabled = true;
+  form.setAttribute('aria-busy', 'true');
+
+  try {
+    const response = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const result = await response.json().catch(() => null);
+    if (!response.ok) {
+      status.textContent = response.status === 429
+        ? 'Too many submissions. Please wait a while and try again.'
+        : response.status === 503
+          ? 'Submissions are temporarily unavailable. Please try again later.'
+          : result?.error?.code === 'VALIDATION_ERROR'
+            ? 'Please check the form details and try again.'
+            : 'We could not submit your form. Please try again later.';
+      status.classList.add('is-error');
+      return false;
+    }
+
+    form.reset();
+    status.textContent = successMessage;
+    return true;
+  } catch {
+    status.textContent = 'We could not reach the school server. Please try again later.';
+    status.classList.add('is-error');
+    return false;
+  } finally {
+    submitButton.disabled = false;
+    form.removeAttribute('aria-busy');
+  }
+}
+
 if (menuToggle && navigation) {
   menuToggle.addEventListener('click', () => {
     const isOpen = navigation.classList.toggle('open');
@@ -128,7 +170,7 @@ if (reviewForm) {
     status.classList.remove('is-error', 'is-warning');
   });
 
-  reviewForm.addEventListener('submit', (event) => {
+  reviewForm.addEventListener('submit', async (event) => {
     event.preventDefault();
     status.textContent = '';
     status.classList.remove('is-error', 'is-warning');
@@ -162,8 +204,14 @@ if (reviewForm) {
       return;
     }
 
-    status.textContent = 'This site is not connected to a secure reviews backend, so your review was not submitted or saved. Please contact the school to share your feedback for now.';
-    status.classList.add('is-warning');
+    const submitted = await submitApiForm(reviewForm, '/api/reviews', {
+      name: name.value,
+      relationship: reviewForm.querySelector('[name="relationship"]').value,
+      rating: Number(reviewForm.querySelector('[name="rating"]:checked').value),
+      title: title.value,
+      feedback: feedback.value
+    }, 'Thank you. Your review is now public.');
+    if (submitted) updateRating(0);
   });
 }
 
@@ -218,12 +266,87 @@ if (lightbox) {
   });
 }
 
-document.querySelectorAll('[data-demo-form]').forEach((form) => {
-  form.addEventListener('submit', (event) => {
+document.querySelectorAll('[data-api-form]').forEach((form) => {
+  form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const status = form.querySelector('.form-status');
-    if (status) {
-      status.textContent = 'Thank you. This demonstration form is not yet connected to a sending service.';
-    }
+    const values = Object.fromEntries(new FormData(form).entries());
+    const kind = form.dataset.apiForm;
+    const payload = { kind, ...values };
+    await submitApiForm(form, '/api/inquiries', payload, 'Thank you. Your enquiry has been sent to the school.');
   });
 });
+
+const reviewList = document.querySelector('#review-list');
+if (reviewList) {
+  const emptyState = document.querySelector('#review-empty-state');
+  const listStatus = document.querySelector('#review-list-status');
+  const countElement = document.querySelector('#review-count');
+  const countCaption = document.querySelector('#review-count-caption');
+  const averageElement = document.querySelector('#review-average');
+  const averageCaption = document.querySelector('#review-average-caption');
+
+  function renderReview(review) {
+    const card = document.createElement('article');
+    card.className = 'review-card';
+
+    const stars = document.createElement('p');
+    stars.className = 'stars';
+    stars.setAttribute('aria-label', `${review.rating} out of 5 stars`);
+    stars.textContent = '★'.repeat(review.rating);
+    card.append(stars);
+
+    if (review.title) {
+      const title = document.createElement('h3');
+      title.textContent = review.title;
+      card.append(title);
+    }
+
+    const quote = document.createElement('blockquote');
+    quote.textContent = review.feedback;
+    card.append(quote);
+
+    const attribution = document.createElement('cite');
+    attribution.textContent = `${review.name} · ${review.relationship}`;
+    card.append(attribution);
+    return card;
+  }
+
+  async function loadPublicReviews() {
+    try {
+      const response = await fetch('/api/reviews?limit=50');
+      if (!response.ok) throw new Error('Review list unavailable');
+      const result = await response.json();
+      const data = result && result.data;
+      if (!data || !Array.isArray(data.items) || !data.statistics) {
+        throw new Error('Invalid review list response');
+      }
+
+      const { publishedCount, averageRating, ratingCounts } = data.statistics;
+      countElement.textContent = String(publishedCount);
+      countCaption.textContent = publishedCount === 1 ? '1 public review' : `${publishedCount} public reviews`;
+      averageElement.textContent = averageRating === null ? '—' : Number(averageRating).toFixed(1);
+      averageCaption.textContent = publishedCount ? 'Based on public reviews' : 'No ratings yet';
+
+      document.querySelectorAll('.review-distribution-row[data-rating]').forEach((row) => {
+        const rating = Number(row.dataset.rating);
+        const count = Number(ratingCounts[rating] || 0);
+        row.querySelector('strong').textContent = String(count);
+        row.querySelector('.review-distribution-bar span').style.width =
+          `${publishedCount ? (count / publishedCount) * 100 : 0}%`;
+      });
+
+      const fragment = document.createDocumentFragment();
+      data.items.forEach((review) => fragment.append(renderReview(review)));
+      reviewList.replaceChildren(fragment);
+      emptyState.hidden = data.items.length > 0;
+      listStatus.textContent = '';
+    } catch {
+      emptyState.hidden = true;
+      listStatus.textContent = 'Public reviews are unavailable right now. Please try again later.';
+      countCaption.textContent = 'Reviews could not be loaded';
+      averageCaption.textContent = 'Ratings could not be loaded';
+    }
+  }
+
+  loadPublicReviews();
+}

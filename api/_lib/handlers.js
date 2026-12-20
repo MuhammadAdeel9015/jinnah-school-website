@@ -109,7 +109,7 @@ function createHandlers({
   const reviews = route(async (req, res, { requestId }) => {
     requireMethod(req, res, ['GET', 'POST']);
     if (req.method.toUpperCase() === 'GET') {
-      const result = await reviewService.listApproved(parsePagination(req));
+      const result = await reviewService.listPublished(parsePagination(req));
       sendData(res, 200, result, requestId);
       return;
     }

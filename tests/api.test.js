@@ -6,6 +6,11 @@ const test = require('node:test');
 const { ApiError } = require('../api/_lib/errors');
 const { readJsonBody, withErrorHandling } = require('../api/_lib/http');
 const { parseEnvironment } = require('../api/_lib/env');
+const {
+  createFirebaseRepositories,
+  createFirestoreRateLimiter,
+  decodeCursor
+} = require('../api/_lib/repositories/firebase-adapter');
 const { parsePagination } = require('../api/_lib/pagination');
 const { assertAllowedOrigin } = require('../api/_lib/security');
 const { createAdminService } = require('../api/_lib/services/admin');
@@ -68,16 +73,16 @@ function createTestHandlers(overrides = {}) {
       ...overrides.inquiryService
     },
     reviewService: {
-      listApproved: async () => ({
+      listPublished: async () => ({
         items: [],
         pagination: { limit: 20, nextCursor: null },
         statistics: {
-          approvedCount: 0,
+          publishedCount: 0,
           averageRating: null,
           ratingCounts: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }
         }
       }),
-      submit: async () => ({ id: 'review-id', status: 'pending' }),
+      submit: async () => ({ id: 'review-id', status: 'published' }),
       ...overrides.reviewService
     },
     adminService: {
@@ -321,19 +326,19 @@ test('review list passes validated pagination to the repository contract', async
   let requested;
   const reviewService = createReviewService({
     repository: {
-      listApproved: async (pagination) => {
+      listPublished: async (pagination) => {
         requested = pagination;
         return {
           items: [],
           pagination: { limit: pagination.limit, nextCursor: null },
           statistics: {
-            approvedCount: 0,
+            publishedCount: 0,
             averageRating: null,
             ratingCounts: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }
           }
         };
       },
-      createPending: async () => ({ id: 'test-only-review', status: 'pending' })
+      createPublished: async () => ({ id: 'test-only-review', status: 'published' })
     },
     rateLimiter: { assertAllowed: async () => {} }
   });
@@ -345,16 +350,16 @@ test('review list passes validated pagination to the repository contract', async
   assert.deepEqual(result.body.data.items, []);
 });
 
-test('creates reviews only through the pending repository contract', async () => {
+test('creates reviews as published without echoing private repository fields', async () => {
   let submitted;
   const reviewService = createReviewService({
     repository: {
-      listApproved: async () => ({ items: [] }),
-      createPending: async (review) => {
+      listPublished: async () => ({ items: [] }),
+      createPublished: async (review) => {
         submitted = review;
         return {
           id: 'test-only-review',
-          status: 'approved',
+          status: 'published',
           feedback: 'must not be echoed',
           internalNote: 'must not be echoed'
         };
@@ -372,26 +377,26 @@ test('creates reviews only through the pending repository contract', async () =>
   }));
 
   assert.equal(result.status, 201);
-  assert.equal(result.body.data.status, 'pending');
+  assert.equal(result.body.data.status, 'published');
   assert.equal(submitted.rating, 5);
   assert.equal(Object.hasOwn(submitted, 'status'), false);
   assert.equal(Object.hasOwn(result.body.data, 'feedback'), false);
 });
 
-test('public review responses filter statuses and project only public fields', async () => {
+test('public review responses filter unpublished records and project public fields', async () => {
   const reviewService = createReviewService({
     repository: {
-      listApproved: async () => ({
+      listPublished: async () => ({
         items: [
           {
             id: 'pending-id',
-            status: 'pending',
+            status: 'unpublished',
             name: 'Pending Reviewer',
             feedback: 'Hidden review'
           },
           {
             id: 'approved-id',
-            status: 'approved',
+            status: 'published',
             name: 'Approved Reviewer',
             relationship: 'Parent',
             rating: 5,
@@ -403,16 +408,16 @@ test('public review responses filter statuses and project only public fields', a
         ],
         pagination: { nextCursor: null },
         statistics: {
-          approvedCount: 1,
+          publishedCount: 1,
           averageRating: 5,
           ratingCounts: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 1 }
         }
       }),
-      createPending: async () => ({ id: 'review-id' })
+      createPublished: async () => ({ id: 'review-id' })
     },
     rateLimiter: { assertAllowed: async () => {} }
   });
-  const result = await reviewService.listApproved({ limit: 20, cursor: null });
+  const result = await reviewService.listPublished({ limit: 20, cursor: null });
 
   assert.equal(result.items.length, 1);
   assert.equal(result.items[0].id, 'approved-id');
@@ -485,7 +490,7 @@ test('admin session rejects cookies without required host-only security attribut
 test('rejects over-limit pagination before querying reviews', async () => {
   const handlers = createTestHandlers({
     reviewService: {
-      listApproved: async () => {
+      listPublished: async () => {
         throw new Error('Must not query an invalid page');
       }
     }
@@ -515,15 +520,152 @@ test('returns safe error responses without leaking unexpected exception messages
   assert.equal(logged.join('').includes('secret-password-value'), false);
 });
 
-test('environment validation rejects partial Supabase and rate-limit configuration', () => {
+test('environment validation accepts matching Firebase service-account data only', () => {
   assert.throws(() => parseEnvironment({
-    SUPABASE_URL: 'https://example.supabase.co'
+    FIREBASE_SERVICE_ACCOUNT_BASE64: Buffer.from('{"project_id":"wrong"}').toString('base64')
   }), (error) => error.code === 'SERVER_CONFIGURATION_INVALID');
-  assert.throws(() => parseEnvironment({
-    UPSTASH_REDIS_REST_URL: 'https://example.upstash.io',
-    UPSTASH_REDIS_REST_TOKEN: 'token'
-  }), (error) => error.code === 'SERVER_CONFIGURATION_INVALID');
-  assert.equal(parseEnvironment({}).supabaseServiceRoleKey, undefined);
+
+  const serviceAccount = {
+    project_id: 'jinnah-school-website',
+    client_email: 'firebase-admin@example.iam.gserviceaccount.com',
+    private_key: 'unit-test-placeholder-only'
+  };
+  const config = parseEnvironment({
+    FIREBASE_SERVICE_ACCOUNT_BASE64: Buffer.from(JSON.stringify(serviceAccount)).toString('base64')
+  });
+  assert.equal(config.firebaseProjectId, 'jinnah-school-website');
+  assert.equal(config.firebaseServiceAccount.project_id, serviceAccount.project_id);
+  assert.equal(parseEnvironment({}).firebaseServiceAccount, undefined);
+});
+
+test('review cursors are opaque and reject malformed encoded values', () => {
+  const cursor = Buffer.from(JSON.stringify({ createdAt: 1767225600000, id: 'review-id' }))
+    .toString('base64url');
+  assert.deepEqual(decodeCursor(cursor), { createdAt: 1767225600000, id: 'review-id' });
+  assert.throws(() => decodeCursor('not-a-cursor'), (error) => error.code === 'INVALID_PAGINATION');
+});
+
+test('Firebase repositories write inquiries and publish reviews directly', async () => {
+  const writes = {};
+  const timestamp = {
+    toMillis: () => 1767225600000,
+    toDate: () => new Date(1767225600000)
+  };
+  const reviewDocuments = ['review-2', 'review-1'].map((id) => ({
+    id,
+    get: (field) => field === 'createdAt' ? timestamp : undefined,
+    data: () => ({
+      status: 'published',
+      name: 'Visitor Name',
+      relationship: 'Parent',
+      rating: 5,
+      title: null,
+      feedback: 'A sufficiently long plain-text review.',
+      createdAt: timestamp
+    })
+  }));
+
+  function makeReviewQuery(filters = [], pageLimit = 50) {
+    return {
+      where: (field, operator, value) =>
+        makeReviewQuery([...filters, { field, operator, value }], pageLimit),
+      orderBy: () => makeReviewQuery(filters, pageLimit),
+      startAfter: () => makeReviewQuery(filters, pageLimit),
+      limit: (limit) => makeReviewQuery(filters, limit),
+      get: async () => ({ docs: reviewDocuments.slice(0, pageLimit) }),
+      aggregate: (fields) => ({
+        get: async () => ({
+          data: () => Object.hasOwn(fields, 'totalRating')
+            ? { count: 2, totalRating: 10 }
+            : { count: filters.some((filter) => filter.field === 'rating' && filter.value !== 5) ? 0 : 2 }
+        })
+      })
+    };
+  }
+
+  const firestore = {
+    collection: (name) => {
+      if (name === 'reviews') {
+        return {
+          doc: () => ({
+            id: 'new-review',
+            set: async (value) => { writes.review = value; }
+          }),
+          where: (field, operator, value) =>
+            makeReviewQuery([{ field, operator, value }])
+        };
+      }
+      return {
+        doc: (id) => ({
+          id: id || 'new-inquiry',
+          set: async (value) => { writes[name] = value; }
+        })
+      };
+    },
+    runTransaction: async () => {}
+  };
+  const repositories = createFirebaseRepositories({ app: {}, firestore });
+
+  const inquiry = await repositories.inquiries.create({
+    kind: 'contact',
+    contactName: 'Visitor Name',
+    message: 'Please contact me.'
+  });
+  const review = await repositories.reviews.createPublished({
+    name: 'Visitor Name',
+    relationship: 'Parent',
+    rating: 5,
+    title: null,
+    feedback: 'A sufficiently long plain-text review.'
+  });
+  const listed = await repositories.reviews.listPublished({ limit: 1, cursor: null });
+
+  assert.equal(inquiry.id, 'new-inquiry');
+  assert.equal(writes.inquiries.status, 'new');
+  assert.equal(review.status, 'published');
+  assert.equal(writes.review.status, 'published');
+  assert.equal(listed.items.length, 1);
+  assert.equal(listed.statistics.publishedCount, 2);
+  assert.equal(listed.statistics.averageRating, 5);
+  assert.equal(decodeCursor(listed.pagination.nextCursor).id, 'review-2');
+});
+
+test('Firestore submission rate limit allows five requests per identity and action', async () => {
+  const records = new Map();
+  const firestore = {
+    collection: () => ({
+      doc: (id) => ({
+        id,
+        data: () => records.get(id),
+        exists: records.has(id)
+      })
+    }),
+    runTransaction: async (operation) => operation({
+      get: async (reference) => ({
+        exists: records.has(reference.id),
+        data: () => records.get(reference.id)
+      }),
+      set: (reference, value) => records.set(reference.id, {
+        ...value,
+        resetAt: { toMillis: () => value.resetAt.getTime() }
+      }),
+      update: (reference, value) => records.set(reference.id, {
+        ...records.get(reference.id),
+        ...value
+      })
+    })
+  };
+  const limiter = createFirestoreRateLimiter(firestore);
+  const request = { headers: { 'x-real-ip': '192.0.2.42' } };
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    await limiter.assertAllowed(request, 'reviews:create');
+  }
+  await assert.rejects(
+    limiter.assertAllowed(request, 'reviews:create'),
+    (error) => error.status === 429 && error.code === 'RATE_LIMIT_EXCEEDED'
+  );
+  assert.equal([...records.keys()].some((key) => key.includes('192.0.2.42')), false);
 });
 
 test('admin origin checks fail closed when missing or mismatched', () => {

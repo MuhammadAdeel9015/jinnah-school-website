@@ -1,73 +1,103 @@
-# Backend Setup — Phase 1
+# Backend Setup
 
-This project remains a static HTML/CSS/JavaScript website. Phase 1 adds a
-Vercel-compatible Node.js API contract and testable service/repository layers.
-It does **not** connect Supabase, store submissions, authenticate administrators,
-or deploy the project. Routes that would read or write persistent data fail
-closed with a JSON `503` until their Phase 2 adapters are configured.
+The site remains static HTML/CSS/JavaScript with Vercel Node.js API functions.
+The APIs use Firebase Admin SDK and Cloud Firestore for persistent inquiries,
+published reviews, and shared submission rate limits. Firebase credentials are
+server-only; never add a service-account JSON file to this repository.
 
-## Project structure
+## Requirements
 
-```text
-api/
-  inquiries.js
-  reviews.js
-  admin/
-    session.js
-    inquiries.js
-    inquiries/[id].js
-    reviews.js
-    reviews/[id].js
-  _lib/
-    env.js
-    errors.js
-    handlers.js
-    http.js
-    pagination.js
-    rate-limit.js
-    runtime.js
-    security.js
-    repositories/
-      contracts.js
-      supabase-adapter.js
-      unavailable.js
-    services/
-      admin.js
-      inquiries.js
-      reviews.js
-scripts/check-syntax.js
-tests/api.test.js
-package.json
-.env.example
-.gitignore
+- Node.js 22 or newer and npm.
+- A Firebase project with Cloud Firestore enabled.
+- A Firebase service account with the minimum Firestore access required by
+  these APIs. Its JSON key must remain outside the project and Git history.
+- Vercel project linked to this repository for deployed API functions.
+
+Install dependencies and run the local checks:
+
+```powershell
+npm install
+npm test
+npm run check
 ```
 
-The existing page files, shared CSS, shared frontend JavaScript, and images are
-unchanged. The API uses Node built-ins; there are no production package
-dependencies in this phase. `node:test` is the test runner.
+## Firebase configuration
 
-## API conventions
+Set these server-side environment variables:
 
-- Success responses use `{"data": ..., "requestId": "..."}`.
-- Errors use `{"error":{"code":"...","message":"...","requestId":"..."}}`.
-- Validation errors may include a `details.fields` array of field names. They
-  never echo submitted values.
-- JSON request bodies are limited to 16 KiB. Unsupported methods return `405`
-  with an `Allow` header.
-- Public writes have server-side field validation and call an injected,
-  shared rate-limiter interface. The Phase 1 rate limiter is intentionally
-  unavailable and fails closed; it is not an in-memory limiter.
-- No request payloads, passwords, tokens, service keys, or exception messages
-  are written to logs.
-- Use same-origin requests. Admin mutations require a configured
-  `ALLOWED_ORIGIN` and an exact matching `Origin` header.
+| Variable | Value |
+|---|---|
+| `FIREBASE_PROJECT_ID` | `jinnah-school-website` |
+| `FIREBASE_SERVICE_ACCOUNT_BASE64` | Base64-encoded contents of the service-account JSON key. This is a secret and must never be exposed to browser code, logs, source control, or chat. |
 
-## Public endpoints
+For local work, copy `.env.example` to `.env.local`; `.env.local` is ignored by
+Git. Do not copy the JSON key into the project. The API decodes the JSON in
+memory and verifies that its project ID matches the configured Firebase
+project.
+
+### Prepare the service-account value without printing it
+
+In PowerShell, this locates the downloaded key, converts it to Base64, and
+places the encoded secret on the clipboard without displaying it:
+
+```powershell
+$keys = @(Get-ChildItem -LiteralPath (Join-Path $HOME 'Downloads') -File -Filter '*firebase-adminsdk*.json')
+if ($keys.Count -ne 1) { throw 'Expected exactly one matching Firebase Admin SDK JSON file in Downloads.' }
+$bytes = [System.IO.File]::ReadAllBytes($keys[0].FullName)
+try {
+  Set-Clipboard -Value ([Convert]::ToBase64String($bytes))
+} finally {
+  [Array]::Clear($bytes, 0, $bytes.Length)
+}
+Write-Host 'Base64 value copied to clipboard; it was not printed.'
+```
+
+Before using the clipboard, turn off Windows clipboard sync/history if enabled.
+Paste the value directly into Vercel and clear the clipboard immediately
+afterward with `Set-Clipboard -Value ''`; clear saved clipboard history too.
+Never paste the value into a terminal command, source file, issue, chat, or log.
+
+### Add it to Vercel (do this only when ready)
+
+1. Open the Vercel project for this site and select **Settings → Environment
+   Variables**.
+2. Add the name `FIREBASE_SERVICE_ACCOUNT_BASE64` and paste the clipboard value
+   directly into its **Value** field. Mark it sensitive/encrypted if that
+   option is shown; do not reveal or screenshot the field.
+3. Select only the environments that should access Firestore: **Production**
+   for the live site, **Preview** if preview deployments need working forms,
+   and **Development** only if using Vercel's remote development environment.
+4. Add the non-secret `FIREBASE_PROJECT_ID` variable with value
+   `jinnah-school-website` to the same environments.
+5. Save the variables, clear the clipboard, and redeploy from Vercel so the
+   functions receive them. Do not commit, push, or deploy as part of this setup
+   preparation.
+
+The service-account secret has not been added to Vercel as part of this work.
+
+## Firestore data and access
+
+The API uses two collections:
+
+- `inquiries`: validated contact/admission submissions with status `new` and a
+  server-generated creation timestamp.
+- `reviews`: validated submissions with status `published`; new reviews are
+  publicly visible immediately, with no administrator approval process.
+
+Public API access must go through the Vercel functions. Keep Firestore client
+access closed to unauthenticated users in Firestore Security Rules; Admin SDK
+server credentials bypass those rules. The API also stores rate-limit counters
+in a `rateLimits` collection. Do not expose service-account credentials or
+Firestore write access to frontend code.
+
+Review listing orders by publication timestamp. If Firestore reports a missing
+composite index, create the suggested index for the `reviews` collection with
+`status` ascending and `createdAt` descending (document-name descending as the
+final tie-breaker).
+
+## API routes
 
 ### `POST /api/inquiries`
-
-Accepts the current Contact and Admissions form fields. `kind` selects the
-shape. Unknown fields (including client-supplied status) are rejected.
 
 Contact request:
 
@@ -94,51 +124,17 @@ Admission request:
 }
 ```
 
-After a persistent repository is implemented, a successful create returns
-`201`:
-
-```json
-{
-  "data": {"id": "<uuid>", "status": "new"},
-  "requestId": "<request-id>"
-}
-```
-
-Limits: names 2–100 characters, phone up to 40, email up to 254, class level
-up to 80, and message up to 4,000. Contact phone/email are optional; admission
-phone is required. Text is Unicode-normalized, trimmed, control characters are
-removed, and angle brackets are rejected to prevent HTML markup.
+Names are 2–100 characters, phone numbers at most 40, email at most 254,
+class level at most 80, and messages at most 4,000. Contact phone/email are
+optional; admission phone is required.
 
 ### `GET /api/reviews`
 
-Query parameters: `limit` (default 20, range 1–50) and opaque `cursor`
-(maximum 256 URL-safe characters). Only approved reviews may ever be returned
-by the Phase 2 repository.
-
-Successful response shape:
-
-```json
-{
-  "data": {
-    "items": [],
-    "pagination": {"limit": 20, "nextCursor": null},
-    "statistics": {
-      "approvedCount": 0,
-      "averageRating": null,
-      "ratingCounts": {"1": 0, "2": 0, "3": 0, "4": 0, "5": 0}
-    }
-  },
-  "requestId": "<request-id>"
-}
-```
-
-This is a response contract, not live data. In Phase 1 the route returns
-`503 REVIEW_STORAGE_NOT_CONFIGURED`; it does not pretend that the database
-contains zero reviews.
+Returns only published reviews and public rating statistics. `limit` defaults
+to 20 and must be 1–50. The optional opaque `cursor` supports pagination.
+Each review response contains only its public fields.
 
 ### `POST /api/reviews`
-
-Request:
 
 ```json
 {
@@ -150,140 +146,28 @@ Request:
 }
 ```
 
-`relationship` must be `Parent`, `Student`, `Alumni`, `Visitor`, or `Other`.
+Relationship must be `Parent`, `Student`, `Alumni`, `Visitor`, or `Other`.
 Rating must be an integer from 1 to 5. Name is 2–100 characters, title is
-optional and at most 120, and feedback is 10–2,000 characters. The API rejects
-unknown fields such as `status`; the Phase 2 repository must force every new
-record to `pending`.
+optional and at most 120, and feedback is 10–2,000 characters. Successful
+submissions are saved as `published` and returned with HTTP `201`.
 
-Successful response after persistence is connected: `201` with
-`{"data":{"id":"<uuid>","status":"pending"},"requestId":"<request-id>"}`.
-Phase 1 returns `503 RATE_LIMIT_BACKEND_NOT_CONFIGURED` for writes because
-there is no shared abuse-protection provider and no persistent repository.
+All writes retain server-side validation, JSON body limits, and fail-closed
+rate limiting. Firestore rate limits each client identity/action to five
+submissions per 15-minute window using hashed identifiers; raw client IPs are
+not stored. A missing Firebase configuration or unavailable Firestore does not
+produce a success-shaped response.
 
-## Admin endpoints
+## Frontend behavior
 
-All admin routes are contract scaffolds, not completed authentication or
-authorization. Phase 2 must implement the session adapter, verify the user
-against Supabase Auth, load the role from `admin_profiles`, and enforce that
-role on every request.
+Contact and admission forms submit to `/api/inquiries`; the review form submits
+to `/api/reviews`. The Reviews page reads `/api/reviews` and renders published
+reviews using text-only DOM content. API and network errors are shown in the
+existing form status areas; no form reports success unless the API returns
+success.
 
-| Method and route | Contract |
-|---|---|
-| `POST /api/admin/session` | Body `{"email":"admin@example.com","password":"..."}`. Supabase Auth sign-in, then set secure `HttpOnly`, `SameSite` session cookies. Password is never logged or returned. |
-| `GET /api/admin/session` | Verify/refresh the current session; return the authenticated admin profile and role. |
-| `DELETE /api/admin/session` | Revoke/clear the session and its cookies. |
-| `GET /api/admin/inquiries` | Optional filters `status`, `kind`, `limit`, `cursor`; requires `admin` or `inquiry_manager`. |
-| `PATCH /api/admin/inquiries/:id` | UUID path ID; body `{"status":"in_progress"}`. Allowed statuses: `new`, `in_progress`, `closed`. |
-| `GET /api/admin/reviews` | Optional filters `status`, `limit`, `cursor`; admin only. |
-| `PATCH /api/admin/reviews/:id` | UUID path ID; body `{"status":"approved"}` or `{"status":"rejected"}` (status values also allow `pending`). |
-| `DELETE /api/admin/reviews/:id` | UUID path ID; admin only. Returns `{"data":{"deleted":true}, ...}` after persistence is connected. |
+## Vercel runtime
 
-Successful response examples after the corresponding Phase 2 adapters exist:
-
-```http
-POST /api/admin/session
-Content-Type: application/json
-
-{"email":"admin@example.com","password":"<provided privately>"}
-```
-
-```json
-{
-  "data": {
-    "authenticated": true,
-    "admin": {"userId": "<uuid>", "role": "admin"}
-  },
-  "requestId": "<request-id>"
-}
-```
-
-The session response sets `__Host-` `Set-Cookie` headers with `Path=/`,
-`HttpOnly`, `Secure`, and `SameSite=Strict`; it never includes session tokens
-in JSON. `GET /api/admin/session` returns the same admin shape, while
-`DELETE /api/admin/session` returns
-`{"data":{"signedOut":true},"requestId":"<request-id>"}`.
-
-```http
-GET /api/admin/inquiries?status=new&kind=admission&limit=20
-```
-
-```json
-{
-  "data": {"items": [], "pagination": {"limit": 20, "nextCursor": null}},
-  "requestId": "<request-id>"
-}
-```
-
-`PATCH /api/admin/inquiries/<uuid>` with
-`{"status":"in_progress"}` returns an updated record summary, e.g.
-`{"data":{"id":"<uuid>","status":"in_progress","updatedAt":"<ISO timestamp>"},"requestId":"<request-id>"}`.
-`GET /api/admin/reviews?status=pending&limit=20` uses the same paginated list
-shape. `PATCH /api/admin/reviews/<uuid>` with `{"status":"approved"}` returns
-`{"data":{"id":"<uuid>","status":"approved","reviewedAt":"<ISO timestamp>"},"requestId":"<request-id>"}`.
-Deletion returns the `deleted` response shown in the endpoint table.
-
-Admin mutation handlers check the configured origin before calling the
-repository. Phase 2’s cookie implementation must use secure, host-only cookies,
-verify `Origin` on state-changing requests, and revoke/rotate Supabase Auth
-sessions safely. The current runtime has no login or database provider, so
-valid admin operations return `503`, not a success-shaped placeholder.
-
-## Environment variables
-
-Copy `.env.example` to `.env.local` for local work; never commit the local
-file. Blank Phase 2 values are intentionally optional now.
-
-| Variable | Use |
-|---|---|
-| `NODE_ENV` | Runtime environment name. |
-| `ALLOWED_ORIGIN` | Exact site origin used for admin mutation protection. |
-| `SUPABASE_URL` | Phase 2 Supabase project URL. |
-| `SUPABASE_ANON_KEY` | Phase 2 public/auth key; can remain server-side if login is proxied. |
-| `SUPABASE_SERVICE_ROLE_KEY` | Phase 2 server-only privileged key; never put in HTML, CSS, or browser JavaScript. |
-| `UPSTASH_REDIS_REST_URL` | Optional shared rate-limit provider URL for Phase 2. |
-| `UPSTASH_REDIS_REST_TOKEN` | Optional server-only rate-limit provider token. |
-| `RATE_LIMIT_HMAC_KEY` | Optional secret to hash client identifiers before rate-limit storage. |
-| `SESSION_SECRET` | Optional Phase 2 session-sealing key; minimum 32 bytes when set. |
-
-Environment validation rejects partial Supabase/rate-limit configuration,
-non-HTTPS remote service URLs, malformed origins, and short session secrets.
-Vercel Production, Preview, and Development environments must be configured
-separately. Do not expose server secrets through frontend-prefixed variables.
-
-## Local checks and Vercel
-
-Prerequisite: Node.js 22 or newer and npm.
-
-```sh
-npm test
-npm run check
-```
-
-The existing VS Code task serves static files only; it does not run API
-functions. To exercise Vercel routes locally, use the Vercel CLI with
-`vercel dev` from the project root. Vercel CLI is not a project dependency and
-may require linking the project. No Supabase credentials are needed to run the
-Phase 1 tests.
-
-Vercel can serve the existing root HTML/assets as static files and map
-`api/**/*.js` to Node.js serverless functions. Same-origin frontend calls can
-use relative URLs such as `/api/reviews`; no CORS allowlist or frontend API
-base URL is required. There is no `vercel.json` today; add one only if a
-specific runtime or routing override is needed. The existing `404.html`
-provides the not-found page. A Git repository must be initialized or another
-Vercel deployment method selected before deployment.
-
-## Waiting for Phase 2
-
-- Supabase schema/migrations, RLS policies, and repository implementations.
-- Inquiry and review persistence; public approved-review reads and statistics.
-- Supabase Auth administrator provisioning, session cookies, and role-backed
-  authorization.
-- A shared rate-limit provider and any CAPTCHA/honeypot integration.
-- Admin UI for inquiries and review moderation.
-- Frontend form wiring. Existing demo behavior is deliberately unchanged.
-- Privacy/Terms updates for actual collection, review publication, retention,
-  and third-party processing.
-
-Do not treat a `503` from an unconfigured endpoint as a successful submission.
+Vercel maps `api/**/*.js` to Node.js serverless functions. The static site calls
+same-origin API paths, so no client-side Firebase configuration or public
+Firestore credentials are required. The deployed functions need the
+environment variables above before submissions can be stored.

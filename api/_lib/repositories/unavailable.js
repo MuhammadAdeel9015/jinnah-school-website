@@ -16,8 +16,8 @@ function createUnavailableRepositories() {
       updateStatus: notConfigured('INQUIRY_STORAGE_NOT_CONFIGURED', 'Inquiry storage')
     },
     reviews: {
-      listApproved: notConfigured('REVIEW_STORAGE_NOT_CONFIGURED', 'Review storage'),
-      createPending: notConfigured('REVIEW_STORAGE_NOT_CONFIGURED', 'Review storage'),
+      listPublished: notConfigured('REVIEW_STORAGE_NOT_CONFIGURED', 'Review storage'),
+      createPublished: notConfigured('REVIEW_STORAGE_NOT_CONFIGURED', 'Review storage'),
       listAdmin: notConfigured('REVIEW_STORAGE_NOT_CONFIGURED', 'Review storage'),
       updateStatus: notConfigured('REVIEW_STORAGE_NOT_CONFIGURED', 'Review storage'),
       delete: notConfigured('REVIEW_STORAGE_NOT_CONFIGURED', 'Review storage')

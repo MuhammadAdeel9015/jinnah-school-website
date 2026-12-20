@@ -7,10 +7,10 @@
  * updateStatus({ id, status, updatedBy })
  *
  * ReviewRepository:
- * listApproved({ limit, cursor }) -> only approved rows (with internal status
- * for service filtering), approved-only aggregate statistics, and pagination.
+ * listPublished({ limit, cursor }) -> only published rows, published-only
+ * aggregate statistics, and pagination.
  * The service projects rows onto public fields before returning them.
- * createPending(review)
+ * createPublished(review)
  * listAdmin({ status, limit, cursor })
  * updateStatus({ id, status, reviewedBy })
  * delete(id)
@@ -26,6 +26,6 @@
  * Session results may return trusted Set-Cookie values to the HTTP handler;
  * those values are never included in the JSON response.
  *
- * Implement these contracts with a persistent provider in Phase 2.
+ * Firebase Admin SDK implements the public inquiry and review operations.
  */
 module.exports = {};

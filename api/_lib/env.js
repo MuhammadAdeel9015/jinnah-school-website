@@ -15,6 +15,33 @@ function optionalValue(source, key) {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
+function parseFirebaseServiceAccount(source, projectId) {
+  const encoded = optionalValue(source, 'FIREBASE_SERVICE_ACCOUNT_BASE64');
+  if (!encoded) return undefined;
+  if (encoded.length > 1024 * 1024 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) {
+    throw invalidEnvironment();
+  }
+
+  let account;
+  try {
+    const bytes = Buffer.from(encoded, 'base64');
+    if (bytes.toString('base64') !== encoded) throw invalidEnvironment();
+    account = JSON.parse(bytes.toString('utf8'));
+  } catch {
+    throw invalidEnvironment();
+  }
+
+  if (!account || typeof account !== 'object' ||
+      typeof account.project_id !== 'string' ||
+      account.project_id !== projectId ||
+      typeof account.client_email !== 'string' ||
+      typeof account.private_key !== 'string' ||
+      !account.private_key.trim()) {
+    throw invalidEnvironment();
+  }
+  return account;
+}
+
 function parseOrigin(value) {
   let parsed;
   try {
@@ -29,16 +56,17 @@ function parseOrigin(value) {
 }
 
 function parseEnvironment(source = process.env) {
+  const firebaseProjectId = optionalValue(source, 'FIREBASE_PROJECT_ID') ||
+    'jinnah-school-website';
+  if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(firebaseProjectId)) {
+    throw invalidEnvironment();
+  }
+
   const config = {
     nodeEnv: optionalValue(source, 'NODE_ENV') || 'development',
     allowedOrigin: optionalValue(source, 'ALLOWED_ORIGIN'),
-    supabaseUrl: optionalValue(source, 'SUPABASE_URL'),
-    supabaseAnonKey: optionalValue(source, 'SUPABASE_ANON_KEY'),
-    supabaseServiceRoleKey: optionalValue(source, 'SUPABASE_SERVICE_ROLE_KEY'),
-    upstashUrl: optionalValue(source, 'UPSTASH_REDIS_REST_URL'),
-    upstashToken: optionalValue(source, 'UPSTASH_REDIS_REST_TOKEN'),
-    rateLimitHmacKey: optionalValue(source, 'RATE_LIMIT_HMAC_KEY'),
-    sessionSecret: optionalValue(source, 'SESSION_SECRET')
+    firebaseProjectId,
+    firebaseServiceAccount: parseFirebaseServiceAccount(source, firebaseProjectId)
   };
 
   if (!['development', 'test', 'production'].includes(config.nodeEnv)) {
@@ -49,51 +77,6 @@ function parseEnvironment(source = process.env) {
     if (config.nodeEnv === 'production' && config.allowedOrigin.startsWith('http://')) {
       throw invalidEnvironment();
     }
-  }
-
-  const supabaseValues = [
-    config.supabaseUrl,
-    config.supabaseAnonKey,
-    config.supabaseServiceRoleKey
-  ];
-  if (supabaseValues.some(Boolean) && !supabaseValues.every(Boolean)) {
-    throw invalidEnvironment();
-  }
-  if (config.supabaseUrl) {
-    try {
-      const parsed = new URL(config.supabaseUrl);
-      const isLocal = ['localhost', '127.0.0.1'].includes(parsed.hostname);
-      if (!['http:', 'https:'].includes(parsed.protocol) ||
-          (parsed.protocol !== 'https:' && !isLocal)) {
-        throw invalidEnvironment();
-      }
-    } catch {
-      throw invalidEnvironment();
-    }
-  }
-
-  const rateLimitValues = [
-    config.upstashUrl,
-    config.upstashToken,
-    config.rateLimitHmacKey
-  ];
-  if (rateLimitValues.some(Boolean) && !rateLimitValues.every(Boolean)) {
-    throw invalidEnvironment();
-  }
-  if (config.rateLimitHmacKey &&
-      Buffer.byteLength(config.rateLimitHmacKey, 'utf8') < 32) {
-    throw invalidEnvironment();
-  }
-  if (config.upstashUrl) {
-    try {
-      if (new URL(config.upstashUrl).protocol !== 'https:') throw invalidEnvironment();
-    } catch {
-      throw invalidEnvironment();
-    }
-  }
-
-  if (config.sessionSecret && Buffer.byteLength(config.sessionSecret, 'utf8') < 32) {
-    throw invalidEnvironment();
   }
 
   return Object.freeze(config);

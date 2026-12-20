@@ -3,7 +3,7 @@
 const { ApiError } = require('../errors');
 const { RELATIONSHIPS, validateReview } = require('../validation');
 
-function validateApprovedResult(result, requestedLimit) {
+function validatePublishedResult(result, requestedLimit) {
   if (!result || !Array.isArray(result.items) || !result.statistics ||
       !result.pagination) {
     throw new ApiError(500, 'INVALID_REPOSITORY_RESPONSE', 'The review repository returned an invalid response.');
@@ -19,12 +19,12 @@ function validateApprovedResult(result, requestedLimit) {
     ratingCounts[rating] = count;
   }
 
-  const approvedCount = statistics.approvedCount;
+  const publishedCount = statistics.publishedCount;
   const averageRating = statistics.averageRating;
-  if (!Number.isSafeInteger(approvedCount) || approvedCount < 0 ||
-      Object.values(ratingCounts).reduce((sum, count) => sum + count, 0) !== approvedCount ||
-      (approvedCount === 0 && averageRating !== null) ||
-      (approvedCount > 0 &&
+  if (!Number.isSafeInteger(publishedCount) || publishedCount < 0 ||
+      Object.values(ratingCounts).reduce((sum, count) => sum + count, 0) !== publishedCount ||
+      (publishedCount === 0 && averageRating !== null) ||
+      (publishedCount > 0 &&
         (!Number.isFinite(averageRating) || averageRating < 1 || averageRating > 5))) {
     throw new ApiError(500, 'INVALID_REPOSITORY_RESPONSE', 'The review repository returned invalid statistics.');
   }
@@ -41,7 +41,7 @@ function validateApprovedResult(result, requestedLimit) {
 
   const items = [];
   for (const review of result.items) {
-    if (!review || review.status !== 'approved') continue;
+    if (!review || review.status !== 'published') continue;
     if (typeof review.id !== 'string' ||
         typeof review.name !== 'string' ||
         !RELATIONSHIPS.includes(review.relationship) ||
@@ -69,27 +69,27 @@ function validateApprovedResult(result, requestedLimit) {
       limit: requestedLimit,
       nextCursor: nextCursor || null
     },
-    statistics: { approvedCount, averageRating, ratingCounts }
+    statistics: { publishedCount, averageRating, ratingCounts }
   };
 }
 
 function createReviewService({ repository, rateLimiter }) {
   return {
-    async listApproved(pagination) {
-      const result = await repository.listApproved(pagination);
-      return validateApprovedResult(result, pagination.limit);
+    async listPublished(pagination) {
+      const result = await repository.listPublished(pagination);
+      return validatePublishedResult(result, pagination.limit);
     },
 
     async submit(input, request) {
       const review = validateReview(input);
       await rateLimiter.assertAllowed(request, 'reviews:create');
-      const created = await repository.createPending(review);
+      const created = await repository.createPublished(review);
       if (!created || typeof created.id !== 'string') {
         throw new ApiError(500, 'INVALID_REPOSITORY_RESPONSE', 'The review repository returned an invalid response.');
       }
-      return { id: created.id, status: 'pending' };
+      return { id: created.id, status: 'published' };
     }
   };
 }
 
-module.exports = { createReviewService, validateApprovedResult };
+module.exports = { createReviewService, validatePublishedResult };
